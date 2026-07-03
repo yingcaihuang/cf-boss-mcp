@@ -33,10 +33,16 @@ class ApiClient:
         *,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        form_data: dict[str, Any] | None = None,
+        files: Any = None,
         access_token: str | None = None,
         cron_secret: str | None = None,
+        accept: str = "application/json",
+        response_mode: str = "json",
     ) -> dict[str, Any]:
         url = self._build_url(path)
+        headers = self._headers(access_token=access_token, cron_secret=cron_secret)
+        headers["Accept"] = accept
 
         try:
             response = httpx.request(
@@ -44,7 +50,9 @@ class ApiClient:
                 url=url,
                 params=params,
                 json=json_body,
-                headers=self._headers(access_token=access_token, cron_secret=cron_secret),
+                data=form_data,
+                files=files,
+                headers=headers,
                 timeout=self.timeout_seconds,
             )
         except httpx.TimeoutException as exc:
@@ -65,20 +73,42 @@ class ApiClient:
             }
 
         payload: Any
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {"raw": response.text}
+        if response_mode == "bytes":
+            payload = response.content
+        elif response_mode == "text":
+            payload = response.text
+        else:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {"raw": response.text}
 
         if response.is_error:
-            error = payload.get("error") if isinstance(payload, dict) else "Request failed"
-            message = payload.get("message") if isinstance(payload, dict) else None
+            if isinstance(payload, dict):
+                error = payload.get("error") or "Request failed"
+                message = payload.get("message")
+            else:
+                error = "Request failed"
+                message = None
             return {
                 "ok": False,
                 "status": response.status_code,
                 "error": error,
                 "message": message,
                 "data": payload,
+                "url": url,
+            }
+
+        if response_mode == "bytes":
+            return {
+                "ok": True,
+                "status": response.status_code,
+                "data": {
+                    "content": payload,
+                    "contentType": response.headers.get("content-type"),
+                    "contentLength": len(payload),
+                    "filename": response.headers.get("content-disposition"),
+                },
                 "url": url,
             }
 

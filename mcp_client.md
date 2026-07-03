@@ -173,6 +173,54 @@ fastmcp run mcp_server/server.py:mcp --transport http --port 8000
 
 以下参数名与 `mcp_server/server.py` 中定义保持一致。
 
+### 4.0 API.md 全量自动映射工具（新增）
+
+当前服务会在启动时自动解析 `API.md` 里所有 `### METHOD /api/...` 接口，并注册为 MCP 工具：
+
+- 命名规则：`api_<method小写>_<path转下划线>`
+- 示例：
+  - `GET /api/users` -> `api_get_users`
+  - `POST /api/auth/login` -> `api_post_auth_login`
+  - `PUT /api/users/{id}/roles` -> `api_put_users_id_roles`
+
+自动工具的统一参数：
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `path_params` | object \| null | 否 | `null` | 路径参数映射，例如 `{ "id": 123 }` |
+| `query` | object \| null | 否 | `null` | 查询参数 |
+| `body` | object \| null | 否 | `null` | JSON 请求体 |
+| `access_token` | string \| null | 否 | `null` | JWT（不传则尝试使用运行时 token） |
+| `cron_secret` | string \| null | 否 | `null` | 给支持 `x-cron-secret` 的接口使用 |
+
+调用示例：
+
+```json
+{
+  "tool": "api_get_users_id",
+  "arguments": {
+    "path_params": {"id": 1}
+  }
+}
+```
+
+```json
+{
+  "tool": "api_post_quotes",
+  "arguments": {
+    "body": {
+      "customerId": 1,
+      "items": []
+    }
+  }
+}
+```
+
+补充：文件类接口可使用专用工具：
+
+- `contracts_upload_file`（POST /api/contracts/upload）
+- `contracts_download_file`（GET /api/contracts/{id}/file）
+
 ### 4.1 `server_info`
 
 无参数。

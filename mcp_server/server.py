@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import base64
+import re
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastmcp import FastMCP
 
@@ -316,6 +320,192 @@ def global_search(q: str, access_token: str | None = None) -> dict[str, Any]:
         params={"q": q},
         access_token=_resolve_token(access_token),
     )
+
+
+def _format_path(template: str, path_params: dict[str, Any] | None = None) -> str:
+    params = path_params or {}
+
+    def repl(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in params:
+            raise KeyError(key)
+        return quote(str(params[key]), safe="")
+
+    return re.sub(r"\{([^}]+)\}", repl, template)
+
+
+@mcp.tool
+def api_request(
+    method: str,
+    path: str,
+    path_params: dict[str, Any] | None = None,
+    query: dict[str, Any] | None = None,
+    body: dict[str, Any] | None = None,
+    access_token: str | None = None,
+    cron_secret: str | None = None,
+) -> dict[str, Any]:
+    """通用 API 调用器：支持 API.md 全部 GET/POST/PUT/DELETE 接口。"""
+    try:
+        resolved_path = _format_path(path, path_params)
+    except KeyError as exc:
+        return {
+            "ok": False,
+            "status": 400,
+            "error": "missing path param",
+            "message": f"缺少路径参数: {exc.args[0]}",
+        }
+
+    return client.request(
+        method=method,
+        path=resolved_path,
+        params=query,
+        json_body=body,
+        access_token=_resolve_token(access_token),
+        cron_secret=cron_secret,
+    )
+
+
+@mcp.tool
+def contracts_upload_file(
+    file_path: str,
+    access_token: str | None = None,
+) -> dict[str, Any]:
+    """上传合同文件，对应 POST /api/contracts/upload（multipart/form-data）。"""
+    file_obj = Path(file_path)
+    if not file_obj.exists() or not file_obj.is_file():
+        return {
+            "ok": False,
+            "status": 400,
+            "error": "file not found",
+            "message": f"文件不存在: {file_path}",
+        }
+
+    with file_obj.open("rb") as f:
+        files = {"file": (file_obj.name, f, "application/pdf")}
+        return client.request(
+            method="POST",
+            path="/contracts/upload",
+            files=files,
+            access_token=_resolve_token(access_token),
+            accept="application/json",
+        )
+
+
+@mcp.tool
+def contracts_download_file(
+    contract_id: int,
+    access_token: str | None = None,
+    save_to_path: str | None = None,
+) -> dict[str, Any]:
+    """下载合同文件，对应 GET /api/contracts/{id}/file。"""
+    result = client.request(
+        method="GET",
+        path=f"/contracts/{contract_id}/file",
+        access_token=_resolve_token(access_token),
+        accept="application/pdf,application/octet-stream,*/*",
+        response_mode="bytes",
+    )
+
+    if not result.get("ok"):
+        return result
+
+    data = result.get("data", {})
+    content = data.get("content", b"") if isinstance(data, dict) else b""
+    if not isinstance(content, (bytes, bytearray)):
+        content = b""
+
+    if save_to_path:
+        output = Path(save_to_path)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(bytes(content))
+        return {
+            "ok": True,
+            "status": result.get("status"),
+            "data": {
+                "saved": True,
+                "path": str(output),
+                "contentLength": len(content),
+                "contentType": data.get("contentType") if isinstance(data, dict) else None,
+            },
+            "url": result.get("url"),
+        }
+
+    b64 = base64.b64encode(bytes(content)).decode("ascii")
+    return {
+        "ok": True,
+        "status": result.get("status"),
+        "data": {
+            "contentBase64": b64,
+            "contentLength": len(content),
+            "contentType": data.get("contentType") if isinstance(data, dict) else None,
+        },
+        "url": result.get("url"),
+    }
+
+
+def _api_tool_name(method: str, path: str) -> str:
+    # Example: GET /users/{id}/roles -> api_get_users_id_roles
+    name = path.strip("/").replace("/", "_").replace("-", "_").replace("{", "").replace("}", "")
+    return f"api_{method.lower()}_{name}"
+
+
+def _register_api_md_tools() -> int:
+    api_md = Path(__file__).resolve().parent.parent / "API.md"
+    if not api_md.exists():
+        return 0
+
+    pattern = re.compile(r"^###\s+(GET|POST|PUT|DELETE)\s+/api([^\s]+)$")
+    count = 0
+
+    for line in api_md.read_text(encoding="utf-8").splitlines():
+        match = pattern.match(line.strip())
+        if not match:
+            continue
+
+        method, endpoint_path = match.groups()
+        tool_name = _api_tool_name(method, endpoint_path)
+
+        def _tool(
+            path_params: dict[str, Any] | None = None,
+            query: dict[str, Any] | None = None,
+            body: dict[str, Any] | None = None,
+            access_token: str | None = None,
+            cron_secret: str | None = None,
+            *,
+            _method: str = method,
+            _endpoint_path: str = endpoint_path,
+        ) -> dict[str, Any]:
+            try:
+                resolved = _format_path(_endpoint_path, path_params)
+            except KeyError as exc:
+                return {
+                    "ok": False,
+                    "status": 400,
+                    "error": "missing path param",
+                    "message": f"缺少路径参数: {exc.args[0]}",
+                }
+
+            return client.request(
+                method=_method,
+                path=resolved,
+                params=query,
+                json_body=body,
+                access_token=_resolve_token(access_token),
+                cron_secret=cron_secret,
+            )
+
+        _tool.__name__ = tool_name
+        _tool.__doc__ = (
+            f"自动生成工具，对应 {method} /api{endpoint_path}。"
+            "通用参数：path_params/query/body/access_token/cron_secret。"
+        )
+        mcp.tool(_tool)
+        count += 1
+
+    return count
+
+
+REGISTERED_API_MD_TOOLS = _register_api_md_tools()
 
 
 if __name__ == "__main__":
